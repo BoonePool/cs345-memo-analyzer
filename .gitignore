@@ -6,3 +6,8 @@ temp_audio/
 *.wav
 *.mp3
 .venv/
+.app_name
+report_drafts/
+data/
+.python_packages/
+screenshots/

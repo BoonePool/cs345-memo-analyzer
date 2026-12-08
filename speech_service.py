@@ -6,6 +6,8 @@ threading.Event that is set when the recognizer stops or fails.
 """
 
 import os
+import shutil
+import subprocess
 import threading
 
 import azure.cognitiveservices.speech as speechsdk
@@ -40,6 +42,34 @@ def _classify_error(message: str) -> Exception:
             f"(Speech SDK said: {message})"
         )
     return TranscriptionError(message)
+
+
+def convert_to_wav(src: str) -> str:
+    """Convert MP3, M4A, OGG or WebM to 16 kHz mono WAV with ffmpeg.
+
+    The Speech SDK cannot read these containers on Linux (no GStreamer on
+    App Service), so they are converted first. Returns the new file's path.
+    """
+    if shutil.which("ffmpeg") is None:
+        raise UnsupportedAudioFormat(
+            "This server cannot convert this audio type. Re-export the recording as WAV and try again"
+        )
+    dst = os.path.splitext(src)[0] + ".converted.wav"
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", src,
+             "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", dst],
+            capture_output=True, text=True, timeout=120,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TranscriptionError("Audio conversion timed out") from exc
+    if proc.returncode != 0:
+        if os.path.exists(dst):
+            os.remove(dst)
+        raise UnsupportedAudioFormat(
+            "Could not decode this audio file. Re-export it as WAV or MP3 and try again"
+        )
+    return dst
 
 
 def _speech_config() -> speechsdk.SpeechConfig:
@@ -85,18 +115,26 @@ def _segment_confidence(result: speechsdk.SpeechRecognitionResult) -> float | No
         return None
 
 
-def transcribe_file(path: str) -> dict:
-    """Transcribe a WAV or MP3 file and return the /transcribe response body."""
+def transcribe_file(path: str, language: str | None = None) -> dict:
+    """Transcribe a WAV file and return the /transcribe response body.
+
+    With no language, the recognizer auto-detects among CANDIDATE_LANGUAGES. With a
+    language (Part H retry), that locale is used and auto-detection is turned off.
+    """
     config = _speech_config()
     audio_config = speechsdk.audio.AudioConfig(filename=path)
-    auto_detect = speechsdk.AutoDetectSourceLanguageConfig(
-        languages=CANDIDATE_LANGUAGES
-    )
+    recognizer_kwargs = {}
+    if language:
+        config.speech_recognition_language = language
+    else:
+        recognizer_kwargs["auto_detect_source_language_config"] = (
+            speechsdk.AutoDetectSourceLanguageConfig(languages=CANDIDATE_LANGUAGES)
+        )
     try:
         recognizer = speechsdk.SpeechRecognizer(
             speech_config=config,
             audio_config=audio_config,
-            auto_detect_source_language_config=auto_detect,
+            **recognizer_kwargs,
         )  # the SDK opens and parses the file here
     except RuntimeError as exc:
         raise _classify_error(str(exc)) from exc
@@ -110,7 +148,7 @@ def transcribe_file(path: str) -> dict:
         result = evt.result
         if result.reason == speechsdk.ResultReason.RecognizedSpeech and result.text:
             segments.append(result)
-            if detected["language"] is None:
+            if detected["language"] is None and not language:
                 detected["language"] = speechsdk.AutoDetectSourceLanguageResult(
                     result
                 ).language
@@ -164,7 +202,7 @@ def transcribe_file(path: str) -> dict:
 
     return {
         "transcript": transcript,
-        "language": detected["language"] or "en-US",
+        "language": detected["language"] or language or "en-US",
         "duration_seconds": round(duration, 2),
         "confidence": overall_confidence,
         "words": words,

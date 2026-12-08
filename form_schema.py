@@ -26,7 +26,7 @@ FIELD_ORDER = list(FIELDS)
 REQUEST_TYPES = {
     "password_reset": ["password", "reset", "locked out", "can't log in", "cannot log in", "log in"],
     "billing": ["bill", "billing", "invoice", "charge", "refund", "payment"],
-    "technical_support": ["broken", "not working", "error", "crash", "won't open", "doesn't work"],
+    "technical_support": ["technical support", "technical", "broken", "not working", "error", "crash", "won't open", "doesn't work"],
 }
 
 REQUEST_TYPE_LABELS = {

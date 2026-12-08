@@ -1,0 +1,68 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "name": "intro",
+      "content": {
+        "json": "## Voice Form Assistant: SLO workbook (Track 2, Reliability)\n\n**SLO:** 90% of `POST /form/turn` requests are good over the last 7 days. Good means no HTTP 5xx and completion within 8 seconds. 4xx responses are excluded because they are user input errors.\n\n**Error budget:** 10% of valid requests may be bad. The 'Error budget used %' cell goes above 100 when the SLO is breached."
+      }
+    },
+    {
+      "type": 3,
+      "name": "sli-summary",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "requests | where timestamp > ago(7d) and name == \"POST /form/turn\" and resultCode !startswith \"4\"\n| summarize total = count(), good = countif(toint(resultCode) < 500 and duration <= 8000)\n| extend sli_pct = round(100.0 * good / total, 2), target_pct = 90.0,\n         budget_used_pct = round(100.0 * (total - good) / (total * 0.1), 1)\n| project [\"Valid requests\"] = total, [\"Good requests\"] = good, [\"SLI %\"] = sli_pct,\n          [\"Target %\"] = target_pct, [\"Error budget used %\"] = budget_used_pct",
+        "size": 0,
+        "title": "SLI and error budget (7 days)",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table"
+      }
+    },
+    {
+      "type": 3,
+      "name": "sli-time",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "requests | where timestamp > ago(7d) and name == \"POST /form/turn\" and resultCode !startswith \"4\"\n| summarize total = count(), good = countif(toint(resultCode) < 500 and duration <= 8000) by bin(timestamp, 1h)\n| extend SLI = round(100.0 * good / total, 2), Target = 90.0\n| project timestamp, SLI, Target",
+        "size": 0,
+        "title": "SLI per hour vs target",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "timechart"
+      }
+    },
+    {
+      "type": 3,
+      "name": "stage-latency",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "dependencies | where timestamp > ago(7d)\n| where name in (\"stage.speech_to_text\", \"stage.language_analysis\", \"stage.text_to_speech\")\n| summarize requests = count(), p50_ms = round(percentile(duration, 50), 0),\n            p90_ms = round(percentile(duration, 90), 0), max_ms = round(max(duration), 0) by Stage = name\n| order by p90_ms desc",
+        "size": 0,
+        "title": "Per-stage latency (spans)",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table"
+      }
+    },
+    {
+      "type": 3,
+      "name": "failures",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "requests | where timestamp > ago(7d) and name == \"POST /form/turn\"\n| where toint(resultCode) >= 500 or duration > 8000\n| project timestamp, resultCode, duration_ms = duration, operation_Id\n| order by timestamp desc",
+        "size": 0,
+        "title": "Requests that broke the SLO",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table"
+      }
+    }
+  ],
+  "fallbackResourceIds": [
+    "/subscriptions/3e00c53a-8fca-4ef1-8ea5-e557051ec6e2/resourceGroups/cs345-speech-rg/providers/microsoft.insights/components/cs345-insights"
+  ],
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}

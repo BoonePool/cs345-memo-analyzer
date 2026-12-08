@@ -1,0 +1,24 @@
+// SLO: 90% of POST /form/turn requests are good, where good means HTTP 5xx is absent and the
+// request finishes within 8 seconds. 4xx responses are user-input errors and are excluded.
+// Error budget = 10% of valid requests.
+
+// 1. Summary (SLI, target, budget remaining)
+requests
+| where timestamp > ago(7d) and name == "POST /form/turn" and resultCode !startswith "4"
+| summarize total = count(), good = countif(toint(resultCode) < 500 and duration <= 8000)
+| extend sli_pct = round(100.0 * good / total, 2),
+         target_pct = 90.0,
+         budget_used_pct = round(100.0 * (total - good) / (total * 0.10), 1)
+| project total, good, sli_pct, target_pct, budget_used_pct
+
+// 2. SLI per hour (timechart)
+requests
+| where timestamp > ago(7d) and name == "POST /form/turn" and resultCode !startswith "4"
+| summarize total = count(), good = countif(toint(resultCode) < 500 and duration <= 8000) by bin(timestamp, 1h)
+| extend sli_pct = round(100.0 * good / total, 2)
+| project timestamp, sli_pct
+
+// 3. Per-stage latency from spans
+dependencies
+| where timestamp > ago(7d) and name in ("stage.speech_to_text", "stage.language_analysis", "stage.text_to_speech")
+| summarize n = count(), p50_ms = percentile(duration, 50), p90_ms = percentile(duration, 90), max_ms = max(duration) by name

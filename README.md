@@ -15,7 +15,12 @@ the git history before the `voice-form-assistant` branch.
 | A | Azure provisioning (Speech, Language, Log Analytics, App Insights) | Done — `provision_part_a.sh` |
 | B | `POST /transcribe` — continuous recognition, word-level confidence, HTTP 415 on bad audio | Done — `speech_service.py` |
 | C | Form field extraction — name, date, request type; multi-turn sessions | Done — `language_service.py`, `form_schema.py`, `session.py` |
-| D–G | Confirmation read-back (TTS), frontend, App Service deployment, telemetry | Not started |
+| D | Confirmation read-back: `POST /tts` (Azure neural voice, MP3); `stage.text_to_speech` span | Done |
+| E | Browser UI at `/`: microphone, file upload, typing, field panel, tap-to-change, confirm | Done (tested in headless Chromium; real microphone not yet tested) |
+| F | App Service deployment (`deploy_part_f.sh`, `startup.sh`) | Web app in Norway East (F1). Deploy blocked by daily CPU quota; retry after midnight UTC |
+| G | Application Insights: request traces, `pipeline.form_turn` spans, domain metric `form_first_try_rate` | Done; low-confidence alert (G7) and `/telemetry-summary` pending |
+| H (CSC 645) | Option 2: confidence-aware retry, word flags, SQLite log, `GET /stats` | Done (unit tests + live check) |
+| Track 2 | Reliability: SLO and Azure Monitor workbook (`monitoring/`) | Done (workbook published) |
 
 ## Architecture
 
@@ -40,18 +45,33 @@ client ──audio or text──▶ POST /form/turn ──▶ Speech (Part B) �
   next year when no year is spoken) against today's date.
 - `session.py` — in-memory `FormSession` store with a 30-minute idle expiry. Records which
   fields were filled from speech and which were corrected, for the Part G metric.
-- Uploaded audio is written to `temp_audio/` and deleted in a `finally` block.
+- `confidence_pipeline.py` — Part H, Option 2. Flags words below 0.70. Retries once with the other English locale (en-US ↔ en-GB) when overall confidence is below 0.85, and keeps the better result. Logs each decision to `data/confidence_log.db` (no transcript text).
+- `tts_service.py` — Part D. Neural voice synthesis to MP3 in memory.
+- `static/index.html` — Part E. The form UI, served at `/`.
+- `monitoring/` — Track 2. `build_slo_workbook.py` writes and publishes the SLO workbook. `slo_queries.kql` holds the same queries for reference.
+- `telemetry.py` — Application Insights setup. `app.py` calls it before importing Flask or
+  the Azure SDKs. Emits a `pipeline.form_turn` trace with `stage.speech_to_text` and
+  `stage.language_analysis` spans, and the domain metric `form_first_try_rate`.
+- Uploaded audio is written to `temp_audio/` and deleted in a `finally` block. WAV is read
+  directly. MP3, M4A, OGG and WebM are converted to 16 kHz mono WAV with ffmpeg when it is
+  installed locally. The App Service deployment does not install ffmpeg (it used the free-tier
+  CPU allowance), so on the live site those formats return HTTP 415 asking for WAV.
 
 ## Endpoints
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | POST | `/form/start` | Create a session. Returns the state with the first question. |
-| POST | `/form/turn` | One answer. Multipart `audio` (WAV/MP3) or JSON `{"text"}`, plus optional `session_id`. Fills only missing fields. |
+| POST | `/form/turn` | One answer. Multipart `audio` (WAV, MP3, M4A, OGG, WebM) or JSON `{"text"}`, plus optional `session_id`. Fills only missing fields. |
 | POST | `/form/correct` | JSON `{session_id, field, value}`. Manual fix; counts against first-try accuracy. |
 | POST | `/form/confirm` | JSON `{session_id}`. Submits once all fields are filled. |
 | GET | `/form/<session_id>` | Current state. |
 | POST | `/transcribe` | Part B: audio in, transcript and word timings out. |
+| POST | `/tts` | Part D: JSON `{"text"}` in, MP3 out (max 1000 characters). |
+| GET | `/stats` | Part H: confidence and retry statistics across all logged transcriptions. |
+| GET | `/` | Part E: the form UI. |
+
+Transcription responses include `flagged_words` (words below 0.70 confidence) and `retry` (decision and both confidences).
 
 State responses include `fields` (value, display text, source, `first_try`), `missing`,
 `next_question`, and `confirmation_text`, which is the sentence to read back.
@@ -79,6 +99,19 @@ PORT=5050 .venv/bin/python app.py
 
 Copy `.env.example` to `.env` if you are not using the provisioning script.
 `.env` is git-ignored and must never be committed.
+
+## Deployment
+
+`deploy_part_f.sh` creates the F1 plan and web app (Python 3.12), sets the five app settings
+from `.env` (values are never printed), sets `startup.sh` as the startup command, turns on
+HTTPS-only, and zip-deploys only the runtime files. Run it as
+`APP_NAME=cs345-voiceform-2435 LOCATION=norwayeast ./deploy_part_f.sh`.
+
+Region findings: free F1 quota exists in **Norway East** (`norwayeast`) and Denmark East. The
+subscription allows only northcentralus, canadacentral, norwayeast, denmarkeast and
+germanywestcentral. Germany West Central has quota 0. The web app is in Norway East; Speech and
+Language stay in northcentralus, which is fine for this app. The plan is
+`cs345-speech-f1-norwayeast`.
 
 ### Region note
 
@@ -113,6 +146,10 @@ curl -X POST -H "Content-Type: application/json" -d "{\"session_id\":\"$SID\"}" 
   pick up a person mentioned for another reason. The first confident Person entity is used.
 - **Sessions are in memory.** They are lost on restart and are not shared across App Service
   instances, so a deployed form can break mid-conversation if the app restarts.
+- **Confidence retry uses a fixed threshold pair (0.70 / 0.85).** Thresholds are not tuned on
+  labelled audio. The retry only helps when the alternate English locale scores higher.
+- **Stats and SQLite log live on the app instance.** On App Service, the `data/` folder is not
+  durable across redeploys.
 - **Date ambiguity:** "next Tuesday" resolves to the next occurrence after today, so it may
   not match what the user meant.
 
